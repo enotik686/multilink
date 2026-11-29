@@ -1,0 +1,90 @@
+MULTILINK 1.6 — combine your internet connections
+=================================================
+
+What it does
+------------
+Uses several internet connections at once (Ethernet + Wi-Fi + a phone over USB)
+so downloads finish faster. Multi-stream downloads are sped up automatically, with no setup:
+Steam, Epic Games, torrents (qBittorrent, uTorrent, etc.), Xbox / Game Pass /
+Microsoft Store / Windows Update, Battle.net, EA, Ubisoft, GOG, Riot, Wargaming,
+HoYoPlay, cloud storage (OneDrive, Google Drive, Dropbox, MEGA), Telegram,
+IDM/FDM, browsers. Add any other program with the "+ Program" button.
+A single-stream download will not get faster.
+Messengers and calls (WhatsApp, Telegram, Discord, Viber, Zoom, etc.) go directly
+through the main connection — there is nothing to speed up, and the call won't drop
+if the phone hotspot disconnects.
+
+What you need
+-------------
+Windows 10 or 11 and at least TWO internet connections at the same time
+(three or more also work), for example:
+  - Ethernet from the router + a Wi-Fi hotspot from a phone,
+  - Wi-Fi + a phone over USB (USB tethering),
+  - Ethernet + one phone over Wi-Fi + another phone over USB.
+You can add and remove connections on the fly — the app notices within ~10 seconds.
+
+iPhone over USB: install iTunes (or "Apple Devices" from the Microsoft Store)
+and turn on "Personal Hotspot" on the phone.
+The same phone over both USB AND Wi-Fi won't add speed — it is the same
+mobile connection. You need DIFFERENT phones / SIM cards.
+
+Installation
+------------
+1. Unzip the archive and run Multilink-Setup.exe.
+2. Windows may say "Windows protected your PC" — the app is not code-signed.
+   Click "More info" → "Run anyway". If your antivirus complains, it is a common
+   false positive for apps built with Python; add an exception, or don't install
+   if you're unsure. The source code is open: github.com/enotik686/multilink
+3. Click "Yes", then launch the app.
+4. Approve the administrator prompt (needed to speed up Steam).
+
+How to use
+----------
+- The app is in English by default. To change the language: 🌐 at the bottom of
+  the window (14 languages). The window switches right away.
+- The icon appears in the tray next to the clock (it may be hidden behind the ^ arrow).
+- Click the icon to open the window: total speed, a graph, and each connection.
+- Speed is shown in MB/s, like torrent clients; the "MB/s | Mbit/s" switch is at the
+  top right (ISPs and speed tests use Mbit/s; 1 MB/s = 8 Mbit/s).
+- "Bonding" switch — turn everything on or off.
+- The switch on a connection card — stop using that connection.
+- "Always / Backup" on a connection: in "Backup" mode the connection (e.g. a phone)
+  is used only when the main ones are more than 80% busy or down. Saves mobile data.
+- "Speed test" — test the connection (about 8 seconds, uses data).
+- 🎮 Game mode: choose the connection for games (e.g. the phone if its ping is lower)
+  or "Auto" — the app picks the connection with the lowest ping to the chosen region
+  (Frankfurt, Stockholm, Moscow, etc.). Downloads still use all connections.
+  Switching in the middle of a match may disconnect you.
+- The graph can show 1, 3, 5, 10, 30 or 60 minutes (switch above it).
+- Torrents: so your ISP can't detect and throttle torrent traffic, in qBittorrent
+  set Options → BitTorrent → Encryption mode → "Require encryption".
+  The app reminds you if this is off.
+- Each connection shows its traffic for the month (kept between restarts).
+- "max ▼ / ▲" on a connection — limit download and upload (∞ or 0 = no limit).
+  The upload limit applies to everything, including torrents.
+- On each connection: green ▼ is download, red ▲ is upload, plus the ping.
+  "no connection" — no internet through it; "overloaded" — running downloads continue
+  but new connections fail (common with a phone hotspot and torrents) — the app
+  sends new connections to the other links.
+- Above the cards you can see what is being sped up right now (Steam, torrents, launchers).
+  If a download started before the app, pause and resume it.
+- You get a notification when a connection appears or disappears.
+- If something is wrong (two connections with the same address, the same phone connected
+  twice, a connection without internet), a yellow hint appears in the window.
+- "Start with Windows" — autostart.
+- Closing the window keeps the app in the tray. To quit completely: right-click the
+  icon → "Exit" (internet settings go back to how they were).
+
+Important
+---------
+- Traffic through a phone uses mobile data — watch your plan's limit.
+- Online games and voice chats are not sped up (and not affected).
+- It may not work correctly with a VPN turned on — better turn the VPN off.
+- If the browser loses internet: open Multilink and turn off "Bonding", or choose "Exit"
+  in the tray.
+- If the PC was shut down or the app crashed, internet settings are restored to normal
+  at the next Windows sign-in, even if Multilink isn't running.
+
+Uninstall
+---------
+Windows Settings → Apps → Multilink → Uninstall.

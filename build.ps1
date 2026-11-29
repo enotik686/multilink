@@ -8,10 +8,14 @@ Set-Location $PSScriptRoot
 $work = Join-Path $env:TEMP 'multilink-build'
 Remove-Item -Recurse -Force $work, dist -ErrorAction SilentlyContinue
 
+$env:PYTHONIOENCODING = 'utf-8'
+& $Python locales\build_translations.py --strict          # locales/*.json -> translations.py
+if ($LASTEXITCODE) { throw 'translations incomplete' }
+
 & $Python -c "import multilink_app as a; im=a.make_icon(True); im.save('multilink.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64)])"
 if ($LASTEXITCODE) { throw 'icon failed' }
 
-& $Python -m PyInstaller --noconfirm --onefile --windowed --uac-admin --collect-data customtkinter --name Multilink --icon "$PSScriptRoot\multilink.ico" `
+& $Python -m PyInstaller --noconfirm --onefile --windowed --uac-admin --collect-data customtkinter --exclude-module numpy --name Multilink --icon "$PSScriptRoot\multilink.ico" `
     --workpath "$work\app" --specpath $work --distpath "$work\app-dist" "$PSScriptRoot\multilink_app.py"
 if ($LASTEXITCODE) { throw 'app build failed' }
 

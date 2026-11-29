@@ -31,10 +31,21 @@ BUF = 256 * 1024
 PAC_PATH = "/multilink.pac"
 
 
+# мессенджеры и звонки держат одно долгое соединение: ускорять нечего, а через нестабильный
+# канал (раздача с телефона) оно может зависнуть — пусть идут напрямую через основной канал
+DIRECT_DOMAINS = ["whatsapp.net", "whatsapp.com", "whatsapp.biz", "wa.me",
+                  "telegram.org", "t.me", "discord.gg", "discord.media", "discordapp.net",
+                  "discord.com", "discordapp.com", "viber.com", "skype.com", "teams.microsoft.com",
+                  "zoom.us", "signal.org", "vk.me", "messenger.com"]
+
+
 def pac_script(port):
     """Прокси, а если он недоступен (программа закрыта или упала) — напрямую."""
+    direct = " ||\n      ".join(f"host == '{d}' || dnsDomainIs(host, '.{d}')" for d in DIRECT_DOMAINS)
     return (
         "function FindProxyForURL(url, host) {\n"
+        f"  if ({direct})\n"
+        "    return 'DIRECT';\n"
         "  if (isPlainHostName(host) || shExpMatch(host, '*.local') || shExpMatch(host, 'localhost') ||\n"
         "      shExpMatch(host, '127.*') || shExpMatch(host, '10.*') || shExpMatch(host, '192.168.*') ||\n"
         "      shExpMatch(host, '172.20.10.*') || shExpMatch(host, '169.254.*'))\n"

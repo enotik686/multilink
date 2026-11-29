@@ -6,14 +6,16 @@ import subprocess
 import sys
 import winreg
 
+from i18n import set_language, tr
+
 APP = "Multilink"
-VERSION = "1.5"
+VERSION = "1.6"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Multilink"
 
 
 def box(text, flags=0x40):
-    return ctypes.windll.user32.MessageBoxW(0, text, f"Установка {APP} {VERSION}", flags)
+    return ctypes.windll.user32.MessageBoxW(0, text, tr("Установка {app} {version}", app=APP, version=VERSION), flags)
 
 
 def shortcut(path, target):
@@ -51,15 +53,25 @@ def restore_internet_settings():
         pass
 
 
+def load_language():
+    """Язык установщика — как в уже установленной программе, иначе английский."""
+    import json
+    try:
+        with open(os.path.join(os.environ["LOCALAPPDATA"], APP, "settings.json"), encoding="utf-8") as f:
+            set_language(json.load(f).get("lang", "en"))
+    except Exception:
+        set_language("en")
+
+
 def main():
-    text = (
-        f"{APP} объединяет несколько интернет-подключений (Ethernet, Wi-Fi, телефон по USB) "
+    load_language()
+    text = tr(
+        "{app} объединяет несколько интернет-подключений (Ethernet, Wi-Fi, телефон по USB) "
         "и ускоряет загрузки: браузер, торренты, Steam, игровые лаунчеры — автоматически.\n\n"
         "Программа живёт в трее у часов; двойной щелчок по значку открывает окно со скоростью каждого канала, "
         "там же каналы можно включать и выключать. "
         "При запуске Windows спросит разрешение администратора — оно нужно, чтобы ускорять Steam.\n\n"
-        "Установить?"
-    )
+        "Установить?", app=APP)
     if box(text, 0x24) != 6:
         return
 
@@ -72,14 +84,14 @@ def main():
     try:
         shutil.copy2(src, exe)
     except OSError as e:
-        box("Не удалось заменить файлы — похоже, Multilink сейчас запущен.\n\n"
-            "Щёлкни правой кнопкой по значку Multilink в трее → «Выход» и запусти установку ещё раз.", 0x30)
+        box(tr("Не удалось заменить файлы — похоже, Multilink сейчас запущен.\n\n"
+               "Щёлкни правой кнопкой по значку Multilink в трее → «Выход» и запусти установку ещё раз."), 0x30)
         return
 
     start_menu = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs", f"{APP}.lnk")
     shortcut(start_menu, exe)
     desktop = os.path.join(os.path.expanduser("~"), "Desktop", f"{APP}.lnk")
-    if box("Создать ярлык на рабочем столе?", 0x24) == 6:
+    if box(tr("Создать ярлык на рабочем столе?"), 0x24) == 6:
         shortcut(desktop, exe)
 
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as k:
@@ -96,8 +108,8 @@ def main():
         winreg.SetValueEx(k, "NoRepair", 0, winreg.REG_DWORD, 1)
         winreg.SetValueEx(k, "EstimatedSize", 0, winreg.REG_DWORD, os.path.getsize(exe) // 1024)
 
-    if box("Готово! Запустить Multilink сейчас?\n\nЗначок появится в трее у часов "
-           "(может прятаться за стрелкой ^).", 0x24) == 6:
+    if box(tr("Готово! Запустить Multilink сейчас?\n\nЗначок появится в трее у часов "
+              "(может прятаться за стрелкой ^)."), 0x24) == 6:
         os.startfile(exe)
 
 

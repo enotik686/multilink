@@ -29,9 +29,10 @@ from PIL import Image, ImageDraw
 
 import ifstats
 import multilink as ml
+from i18n import LANGUAGES, language, set_language, tr
 
 APP = "Multilink"
-VERSION = "1.5"
+VERSION = "1.6"
 PORT = 1080
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP)
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
@@ -159,7 +160,7 @@ def sp(bps):
 
 
 def unit():
-    return "МБ/с" if UNIT == "MB" else "Мбит/с"
+    return tr("МБ/с") if UNIT == "MB" else tr("Мбит/с")
 
 
 def to_unit(mbit):
@@ -173,8 +174,8 @@ def from_unit(v):
 def fmt_bytes(n):
     for u, size in (("ГБ", 1 << 30), ("МБ", 1 << 20), ("КБ", 1 << 10)):
         if n >= size:
-            return f"{n / size:.1f} {u}" if u != "КБ" else f"{n / size:.0f} {u}"
-    return f"{n} Б"
+            return f"{n / size:.1f} {tr(u)}" if u != "КБ" else f"{n / size:.0f} {tr(u)}"
+    return f"{n} {tr('Б')}"
 
 
 def blend(c1, c2, k):
@@ -513,13 +514,13 @@ class Engine:
                 cmds = self._restore_metrics_cmds()
             else:
                 for l in list(self.links):
-                    if str(l.index) not in saved:
+                    if l.name not in saved:
                         try:
                             out = ps_json(f"Get-NetIPInterface -InterfaceIndex {l.index} -AddressFamily IPv4 | "
                                           "Select-Object InterfaceMetric, AutomaticMetric | ConvertTo-Json -Compress")
                             m = out[0]
-                            saved[str(l.index)] = {"metric": m["InterfaceMetric"],
-                                                   "auto": str(m["AutomaticMetric"]) in ("1", "Enabled")}
+                            saved[l.name] = {"metric": m["InterfaceMetric"],
+                                             "auto": str(m["AutomaticMetric"]) in ("1", "Enabled")}
                         except Exception:
                             continue
                     metric = GAME_METRIC if l.index == idx else GAME_METRIC_OTHER
@@ -532,24 +533,49 @@ class Engine:
             except Exception:
                 pass
             if idx is None:
-                self.state["metrics"] = {}
-                save_json(STATE_FILE, self.state)
+                self._forget_restored_metrics()
             self._game_current = idx
             self.kick_router()                        # основной канал сменился — пересчитать маршруты приложений
             if target:
-                self.notify(f"Игровой режим: игры идут через «{target.name}».")
+                self.notify(tr("Игровой режим: игры идут через «{name}».", name=target.name))
+
+    @staticmethod
+    def _iface_arg(key):
+        """Ключ сохранённой метрики: имя адаптера (1.5.1+) или номер (1.5)."""
+        if str(key).isdigit():
+            return f"-InterfaceIndex {key}"
+        return "-InterfaceAlias '" + str(key).replace("'", "''") + "'"
 
     def _restore_metrics_cmds(self):
         cmds = []
-        for idx, m in self.state.get("metrics", {}).items():
+        for key, m in self.state.get("metrics", {}).items():
+            arg = self._iface_arg(key)
             for fam in ("IPv4", "IPv6"):
                 if m.get("auto"):
-                    cmds.append(f"Set-NetIPInterface -InterfaceIndex {idx} -AddressFamily {fam} "
+                    cmds.append(f"Set-NetIPInterface {arg} -AddressFamily {fam} "
                                 f"-AutomaticMetric Enabled -ErrorAction SilentlyContinue")
                 else:
-                    cmds.append(f"Set-NetIPInterface -InterfaceIndex {idx} -AddressFamily {fam} "
+                    cmds.append(f"Set-NetIPInterface {arg} -AddressFamily {fam} "
                                 f"-InterfaceMetric {m.get('metric', 25)} -ErrorAction SilentlyContinue")
         return cmds
+
+    def _forget_restored_metrics(self):
+        """Убрать из state только те адаптеры, где метрика действительно вернулась.
+        Отключённый адаптер (например, телефон) остаётся в списке — вернём, когда появится."""
+        saved = self.state.get("metrics", {})
+        for key, m in list(saved.items()):
+            if str(key).isdigit():
+                saved.pop(key)                     # старый формат: номер мог смениться, проверять нечем
+                continue
+            try:
+                cur = ps_json(f"Get-NetIPInterface {self._iface_arg(key)} -AddressFamily IPv4 | "
+                              "Select-Object InterfaceMetric, AutomaticMetric | ConvertTo-Json -Compress")[0]
+            except Exception:
+                continue                           # адаптера сейчас нет
+            auto = str(cur["AutomaticMetric"]) in ("1", "Enabled")
+            if (auto if m.get("auto") else cur["InterfaceMetric"] == m.get("metric", 25)):
+                saved.pop(key)
+        save_json(STATE_FILE, self.state)
 
     def restore_metrics(self):
         cmds = self._restore_metrics_cmds()
@@ -558,9 +584,8 @@ class Engine:
                 ps("; ".join(cmds))
             except Exception:
                 pass
-        self.state["metrics"] = {}
+        self._forget_restored_metrics()
         self._game_current = None
-        save_json(STATE_FILE, self.state)
 
     async def _game_probe(self, l, host):
         """Медиана трёх TCP-подключений к серверу региона, мс."""
@@ -676,8 +701,8 @@ class Engine:
             by_ip.setdefault(l.ip, []).append(l.name)
         for ip, names in by_ip.items():
             if len(names) > 1:
-                warn.append(f"У «{names[0]}» и «{names[1]}» одинаковый адрес {ip} — работать будет только один. "
-                            "Переподключи один из телефонов.")
+                warn.append(("У «{a}» и «{b}» одинаковый адрес {ip} — работать будет только один. "
+                             "Переподключи один из телефонов.", {"a": names[0], "b": names[1], "ip": ip}))
         pubs = {}
         for l in links:
             try:
@@ -688,8 +713,9 @@ class Engine:
                 pubs.setdefault(l.public, []).append(l.name)
         for pub, names in pubs.items():
             if len(names) > 1:
-                warn.append(f"«{names[0]}» и «{names[1]}» выходят в интернет с одного адреса — похоже, это одно "
-                            "и то же подключение (например, один телефон по кабелю и по Wi-Fi). Прироста не будет.")
+                warn.append(("«{a}» и «{b}» выходят в интернет с одного адреса — похоже, это одно "
+                             "и то же подключение (например, один телефон по кабелю и по Wi-Fi). Прироста не будет.",
+                             {"a": names[0], "b": names[1]}))
         self.warnings = warn
 
     # --- пинг каждого канала
@@ -767,15 +793,14 @@ class Engine:
         return got[0] / max(time.perf_counter() - t0, 0.1)
 
     def speedtest(self, link):
-        self.speedtests[link.index] = "тест…"
+        self.speedtests[link.index] = ("run", 0)
 
         def run():
             try:
                 bps = asyncio.run_coroutine_threadsafe(self._speedtest(link), self.loop).result(30)
-                self.speedtests[link.index] = (f"тест: {sp(bps):.1f} {unit()}" if bps > 1000
-                                               else "тест: нет связи")
+                self.speedtests[link.index] = ("ok", bps) if bps > 1000 else ("none", 0)
             except Exception:
-                self.speedtests[link.index] = "тест: ошибка"
+                self.speedtests[link.index] = ("fail", 0)
         threading.Thread(target=run, daemon=True).start()
 
     # --- восстановление после сбоя
@@ -803,12 +828,13 @@ class Engine:
         if self.running:
             return
         if not self.links:
-            raise RuntimeError("Не найдено ни одного подключения к интернету.")
+            raise RuntimeError(tr("Не найдено ни одного подключения к интернету."))
         asyncio.run_coroutine_threadsafe(self._start(), self.loop).result(30)
         self.set_router(True)
         threading.Thread(target=self.apply_game_mode, daemon=True).start()
         if DEV:
             return
+        set_proxy_guard(True)                     # до смены прокси: страховка на случай сбоя / выключения ПК
         self.state["saved_proxy"] = ml.set_system_proxy(f"127.0.0.1:{PORT}")
         self.state["qos"] = True
         save_json(STATE_FILE, self.state)
@@ -943,7 +969,7 @@ class Engine:
                     tuple(int(x) for x in VERSION.split("."))
                 if newer and not self.update_info:
                     self.update_info = info
-                    self.notify(f"Доступна новая версия {APP} {info['version']}.")
+                    self.notify(tr("Доступна новая версия {app} {version}.", app=APP, version=info["version"]))
             except Exception:
                 pass
             time.sleep(UPDATE_INTERVAL)
@@ -971,6 +997,38 @@ def set_autostart(on):
                         "/TR", f'"{sys.executable}" --minimized'], capture_output=True, creationflags=NO_WINDOW)
     else:
         subprocess.run(["schtasks", "/Delete", "/F", "/TN", APP], capture_output=True, creationflags=NO_WINDOW)
+
+
+# ---------------------------------------------------------------- страховка прокси
+# Пока Multilink работает, Windows берёт настройки прокси с 127.0.0.1:1080. Если программа закрылась не сама
+# (сбой, выключение ПК без выхода, «снять задачу»), адрес остаётся в настройках, а отвечать некому — часть программ
+# теряет интернет. Поэтому при входе в Windows скрытая команда проверяет: Multilink не запущен, а прокси указывает
+# на него — убрать. Исходные настройки пользователя вернёт recover() при следующем запуске (они в state.json).
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+GUARD_NAME = "MultilinkProxyGuard"
+
+
+def guard_command():
+    ps_cmd = ("if (-not (Get-Process Multilink -ErrorAction SilentlyContinue)) { "
+              "$p = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'; "
+              f"if ((Get-ItemProperty $p).AutoConfigURL -like '*127.0.0.1:{PORT}{ml.PAC_PATH}*') "
+              "{ Remove-ItemProperty $p AutoConfigURL } }")
+    return f'conhost.exe --headless powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "{ps_cmd}"'
+
+
+def set_proxy_guard(on):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if on:
+                winreg.SetValueEx(k, GUARD_NAME, 0, winreg.REG_SZ, guard_command())
+            else:
+                try:
+                    winreg.DeleteValue(k, GUARD_NAME)
+                except FileNotFoundError:
+                    pass
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------- значок
@@ -1078,10 +1136,10 @@ class LinkCard:
         self.ping.pack(side="left", padx=(8, 0))
         self.reserve = ctk.CTkLabel(title, text="", font=font(11, True), text_color=MUTED, fg_color=CARD2,
                                     corner_radius=8, height=20, padx=8)
-        self.mode = ctk.CTkSegmentedButton(self.frame, values=["Всегда", "Резерв"], font=font(11), height=24,
-                                           command=lambda v: eng.set_mode(link, "reserve" if v == "Резерв"
-                                                                          else "always"))
-        self.mode.set("Резерв" if eng.mode(link) == "reserve" else "Всегда")
+        self.mode = ctk.CTkSegmentedButton(self.frame, values=[tr("Всегда"), tr("Резерв")], font=font(11),
+                                           height=24, command=lambda v: eng.set_mode(
+                                               link, "reserve" if v == tr("Резерв") else "always"))
+        self.mode.set(tr("Резерв") if eng.mode(link) == "reserve" else tr("Всегда"))
         self.mode.grid(row=0, column=2, padx=(0, 8), pady=(10, 0), sticky="e")
         self.sw = ctk.CTkSwitch(self.frame, text="", width=46, progress_color=color,
                                 command=lambda: eng.set_link_enabled(link, bool(self.sw.get())))
@@ -1092,9 +1150,9 @@ class LinkCard:
         # скорость
         speeds = ctk.CTkFrame(self.frame, fg_color="transparent")
         speeds.grid(row=1, column=0, columnspan=4, sticky="ew", padx=14, pady=(8, 0))
-        self.down = SpeedPill(speeds, "▼", DOWN, "загрузка")
+        self.down = SpeedPill(speeds, "▼", DOWN, tr("загрузка"))
         self.down.frame.pack(side="left", fill="x", expand=True, padx=(0, 4))
-        self.up = SpeedPill(speeds, "▲", UP, "отдача")
+        self.up = SpeedPill(speeds, "▲", UP, tr("отдача"))
         self.up.frame.pack(side="left", fill="x", expand=True, padx=(4, 0))
         self.bar = ctk.CTkProgressBar(self.frame, height=6, corner_radius=3, progress_color=color, fg_color=GRID)
         self.bar.grid(row=2, column=0, columnspan=4, sticky="ew", padx=14, pady=(8, 4))
@@ -1106,16 +1164,16 @@ class LinkCard:
         # ограничения скорости + тест
         lim = ctk.CTkFrame(self.frame, fg_color="transparent")
         lim.grid(row=4, column=0, columnspan=4, sticky="ew", padx=14, pady=(6, 0))
-        ctk.CTkLabel(lim, text="макс.", font=font(11), text_color=MUTED).pack(side="left")
+        ctk.CTkLabel(lim, text=tr("макс."), font=font(11), text_color=MUTED).pack(side="left")
         ctk.CTkLabel(lim, text="▼", font=font(12, True), text_color=DOWN).pack(side="left", padx=(6, 2))
         self.v_down = tk.StringVar(value=self._fmt(c.get("limit_mbit", 0)))
         limit_entry(lim, self.v_down).pack(side="left")
         ctk.CTkLabel(lim, text="▲", font=font(12, True), text_color=UP).pack(side="left", padx=(8, 2))
         self.v_up = tk.StringVar(value=self._fmt(c.get("up_limit_mbit", 0)))
         limit_entry(lim, self.v_up).pack(side="left")
-        ctk.CTkLabel(lim, text=unit() + "   (∞ — без ограничения)", font=font(11),
+        ctk.CTkLabel(lim, text=unit() + "   " + tr("(∞ — без ограничения)"), font=font(11),
                      text_color=MUTED).pack(side="left", padx=(6, 0))
-        self.test = ctk.CTkButton(lim, text="Тест скорости", width=104, height=24, corner_radius=8, font=font(11, True),
+        self.test = ctk.CTkButton(lim, text=tr("Тест скорости"), width=104, height=24, corner_radius=8, font=font(11, True),
                                   fg_color=CARD2, hover_color=GRID, command=lambda: eng.speedtest(link))
         self.test.pack(side="right")
         self.v_down.trace_add("write", Debounce(win.root, self.on_down))
@@ -1150,35 +1208,37 @@ class LinkCard:
         self.bar.configure(progress_color=self.color if on else MUTED)
 
         if l.dead and rx > ALIVE_TRAFFIC:
-            self.ping.configure(text="перегружен", text_color=WARN)
+            self.ping.configure(text=tr("перегружен"), text_color=WARN)
         elif l.dead:
-            self.ping.configure(text="нет связи", text_color=BAD)
+            self.ping.configure(text=tr("нет связи"), text_color=BAD)
         elif l.ping is None:
-            self.ping.configure(text="проверка…", text_color=MUTED)
+            self.ping.configure(text=tr("проверка…"), text_color=MUTED)
         else:
-            self.ping.configure(text=f"{l.ping:.0f} мс", text_color=MUTED if l.ping < 120 else WARN)
+            self.ping.configure(text=f"{l.ping:.0f} " + tr("мс"), text_color=MUTED if l.ping < 120 else WARN)
 
         if eng.mode(l) == "reserve" and l.enabled:
             if on:
-                self.reserve.configure(text="резерв в работе", text_color=DOWN)
+                self.reserve.configure(text=tr("резерв в работе"), text_color=DOWN)
             else:
-                self.reserve.configure(text="резерв ждёт", text_color=MUTED)
+                self.reserve.configure(text=tr("резерв ждёт"), text_color=MUTED)
             self.reserve.pack(side="left", padx=(6, 0))
         else:
             self.reserve.pack_forget()
 
-        parts = [f"{share * 100:.0f}%", f"{fmt_bytes(eng.session.get(l.index, 0))} за сессию"]
-        through = [f"{name} {n}" for name, n in apps.most_common()] if apps else []
+        parts = [f"{share * 100:.0f}%", tr("{size} за сессию", size=fmt_bytes(eng.session.get(l.index, 0)))]
+        through = [f"{tr(name)} {n}" for name, n in apps.most_common()] if apps else []
         if l.active:
-            through.append(f"прокси {l.active} соед.")
+            through.append(tr("прокси {n} соед.", n=l.active))
         if through:
-            parts.append("через канал: " + ", ".join(through))
+            parts.append(tr("через канал:") + " " + ", ".join(through))
         test = eng.speedtests.get(l.index)
         if test:
-            parts.append(test)
+            kind, bps = test
+            parts.append({"run": tr("тест…"), "none": tr("тест: нет связи"), "fail": tr("тест: ошибка")}.get(
+                kind) or tr("тест: {speed}", speed=f"{sp(bps):.1f} {unit()}"))
         self.info.configure(text=" · ".join(parts))
 
-        self.month.configure(text=f"трафик за месяц: {fmt_bytes(eng.traffic(l).get('bytes', 0))}")
+        self.month.configure(text=tr("трафик за месяц: {size}", size=fmt_bytes(eng.traffic(l).get("bytes", 0))))
 
 
 class AppPicker:
@@ -1189,32 +1249,33 @@ class AppPicker:
         known = set().union(*(p["procs"] for p in APP_PROFILES)) | set(eng.custom) | IGNORED_PROCS
         procs = [(p, n) for p, n in eng.router.procs.most_common() if p not in known]
         top = ctk.CTkToplevel(win.root)
-        top.title("Ускорять программу")
+        top.title(tr("Ускорять программу"))
         top.configure(fg_color=BG)
         top.geometry("380x460")
         top.transient(win.root)
         top.after(100, top.lift)
-        ctk.CTkLabel(top, text="Выбери программу, которая сейчас качает — её соединения\n"
-                               "будут раскладываться по всем каналам.",
+        ctk.CTkLabel(top, text=tr("Выбери программу, которая сейчас качает — её соединения\n"
+                                  "будут раскладываться по всем каналам."), wraplength=340,
                      font=font(12), text_color=FG, justify="left").pack(anchor="w", padx=16, pady=(14, 8))
         box = ctk.CTkScrollableFrame(top, fg_color=CARD, corner_radius=12)
         box.pack(fill="both", expand=True, padx=16, pady=(0, 16))
         if not procs:
-            ctk.CTkLabel(box, text="Нет новых программ с интернет-соединениями.\n"
-                                   "Запусти загрузку в нужной программе и открой это окно снова.",
+            ctk.CTkLabel(box, text=tr("Нет новых программ с интернет-соединениями.\n"
+                                      "Запусти загрузку в нужной программе и открой это окно снова."),
+                         wraplength=320,
                          font=font(11), text_color=MUTED, justify="left").pack(anchor="w", padx=10, pady=10)
         for p, n in procs[:40]:
             row = ctk.CTkFrame(box, fg_color="transparent")
             row.pack(fill="x", pady=2)
             ctk.CTkLabel(row, text=p, font=font(12, True), text_color=FG).pack(side="left", padx=(8, 6))
-            ctk.CTkLabel(row, text=f"{n} соед.", font=font(11), text_color=MUTED).pack(side="left")
+            ctk.CTkLabel(row, text=tr("{n} соед.", n=n), font=font(11), text_color=MUTED).pack(side="left")
 
             def add(proc=p):
                 eng.add_custom(proc)
                 eng.kick_router()
                 win.update_custom()
                 top.destroy()
-            ctk.CTkButton(row, text="Ускорять", width=80, height=24, corner_radius=8, font=font(11, True),
+            ctk.CTkButton(row, text=tr("Ускорять"), width=80, height=24, corner_radius=8, font=font(11, True),
                           command=add).pack(side="right", padx=6)
 
 
@@ -1249,10 +1310,10 @@ class Window:
         self.sub.pack(anchor="w")
         right = ctk.CTkFrame(head, fg_color="transparent")
         right.pack(side="right", anchor="n", pady=(14, 0))
-        self.power = ctk.CTkSwitch(right, text="Объединение", font=font(13, True), switch_width=52, switch_height=26,
+        self.power = ctk.CTkSwitch(right, text=tr("Объединение"), font=font(13, True), switch_width=52, switch_height=26,
                                    progress_color=DOWN, command=self.on_power)
         self.power.pack(anchor="e")
-        self.units = ctk.CTkSegmentedButton(right, values=["МБ/с", "Мбит/с"], font=font(11, True), height=26,
+        self.units = ctk.CTkSegmentedButton(right, values=[tr("МБ/с"), tr("Мбит/с")], font=font(11, True), height=26,
                                             command=self.on_unit)
         self.units.set(unit())
         self.units.pack(anchor="e", pady=(8, 0))
@@ -1268,10 +1329,11 @@ class Window:
         ghead.pack(fill="x", padx=12, pady=(10, 0))
         self.graph_title = ctk.CTkLabel(ghead, text="", font=font(11), text_color=MUTED)
         self.graph_title.pack(side="left")
-        self.period = ctk.CTkSegmentedButton(ghead, values=list(PERIODS), font=font(11), height=24,
+        self.period_keys = {tr(k): k for k in PERIODS}          # подпись на экране -> ключ в настройках
+        self.period = ctk.CTkSegmentedButton(ghead, values=list(self.period_keys), font=font(11), height=24,
                                              command=self.on_period)
         saved = eng.settings.get("graph_period", "1 мин")
-        self.period.set(saved if saved in PERIODS else "1 мин")
+        self.period.set(tr(saved if saved in PERIODS else "1 мин"))
         self.period.pack(side="right")
         self.W, self.H = 500, 150
         self.canvas = tk.Canvas(gcard, width=self.W, height=self.H, bg=CARD, highlightthickness=0)
@@ -1282,14 +1344,15 @@ class Window:
         game.pack(fill="x", pady=(0, 8), padx=4)
         grow = ctk.CTkFrame(game, fg_color="transparent")
         grow.pack(fill="x", padx=12, pady=(10, 0))
-        ctk.CTkLabel(grow, text="🎮  Игровой режим", font=font(13, True), text_color=FG).pack(side="left")
-        self.region = ctk.CTkOptionMenu(grow, values=list(GAME_REGIONS), width=120, height=24, font=font(11),
+        ctk.CTkLabel(grow, text="🎮  " + tr("Игровой режим"), font=font(13, True), text_color=FG).pack(side="left")
+        self.region_keys = {tr(k): k for k in GAME_REGIONS}
+        self.region = ctk.CTkOptionMenu(grow, values=list(self.region_keys), width=130, height=24, font=font(11),
                                         fg_color=CARD2, button_color=CARD2, button_hover_color=GRID,
                                         command=self.on_region)
-        self.region.set(eng.settings.get("game_region", GAME_DEFAULT_REGION))
+        self.region.set(tr(eng.settings.get("game_region", GAME_DEFAULT_REGION)))
         self.region.pack(side="right")
-        ctk.CTkLabel(grow, text="пинг до", font=font(11), text_color=MUTED).pack(side="right", padx=(0, 6))
-        self.game_sel = ctk.CTkSegmentedButton(game, values=["Выкл", "Авто"], font=font(11), height=26,
+        ctk.CTkLabel(grow, text=tr("пинг до"), font=font(11), text_color=MUTED).pack(side="right", padx=(0, 6))
+        self.game_sel = ctk.CTkSegmentedButton(game, values=[tr("Выкл"), tr("Авто")], font=font(11), height=26,
                                                command=self.on_game)
         self.game_sel.pack(fill="x", padx=12, pady=(8, 0))
         self.game_info = ctk.CTkLabel(game, text="", font=font(11), text_color=MUTED, anchor="w", justify="left",
@@ -1300,16 +1363,17 @@ class Window:
         # что ускоряется
         apps_row = ctk.CTkFrame(wrap, fg_color="transparent")
         apps_row.pack(fill="x", pady=(0, 4), padx=4)
-        ctk.CTkButton(apps_row, text="+ Программа", width=96, height=26, corner_radius=12, font=font(11, True),
+        ctk.CTkButton(apps_row, text=tr("+ Программа"), width=96, height=26, corner_radius=12, font=font(11, True),
                       fg_color=CARD2, hover_color=GRID, command=lambda: AppPicker(self)).pack(side="right")
         self.apps = ctk.CTkFrame(apps_row, fg_color="transparent", height=26)
         self.apps.pack(side="left", fill="x", expand=True)
         self.app_chips = {}
         self.apps_empty = ctk.CTkLabel(self.apps, text="", font=font(11), text_color=MUTED, height=26)
         self.custom_row = ctk.CTkFrame(wrap, fg_color="transparent", height=1)   # показывается, если есть свои
-        self.tip = ctk.CTkLabel(wrap, text="💡  Провайдеры могут распознавать и резать торренты. В qBittorrent включи "
-                                         "шифрование: Настройки → BitTorrent → Режим шифрования → «Требовать "
-                                         "шифрование». Так торрент-трафик выглядит как обычный зашифрованный.",
+        self.tip = ctk.CTkLabel(wrap, text="💡  " + tr("Провайдеры могут распознавать и резать торренты. В qBittorrent "
+                                                  "включи шифрование: Настройки → BitTorrent → Режим шифрования → "
+                                                  "«Требовать шифрование». Так торрент-трафик выглядит как обычный "
+                                                  "зашифрованный."),
                                 font=font(11), text_color=FG, fg_color="#1d2a45", corner_radius=12,
                                 wraplength=480, justify="left", anchor="w", padx=12, pady=8)
         self.tip_shown = None
@@ -1328,15 +1392,25 @@ class Window:
         # низ
         foot = ctk.CTkFrame(wrap, fg_color="transparent")
         foot.pack(fill="x", pady=(10, 0), padx=4)
-        self.auto = ctk.CTkSwitch(foot, text="Запускать при входе в Windows", font=font(12), switch_width=40,
+        self.auto = ctk.CTkSwitch(foot, text=tr("Запускать при входе в Windows"), font=font(12), switch_width=40,
                                   command=lambda: set_autostart(bool(self.auto.get())))
-        self.auto.pack(anchor="w")
+        self.auto.pack(side="left", anchor="w")
+        self.lang = ctk.CTkOptionMenu(foot, values=list(LANGUAGES.values()), width=150, height=26, font=font(11),
+                                      dropdown_font=font(12), fg_color=CARD2, button_color=CARD2,
+                                      button_hover_color=GRID, command=self.on_language)
+        self.lang.set(LANGUAGES[language()])
+        self.lang.pack(side="right")
+        ctk.CTkLabel(foot, text="🌐", font=font(14)).pack(side="right", padx=(0, 4))
+        foot2 = ctk.CTkFrame(wrap, fg_color="transparent")
+        foot2.pack(fill="x", padx=4)
         if autostart_enabled():
             self.auto.select()
-        ctk.CTkLabel(foot, text="«Резерв» — канал подключается, только когда основные загружены больше чем на 80% "
-                                "или пропали (бережёт мобильный трафик). «макс. ▼/▲» — ограничение загрузки и отдачи "
-                                "канала. «+ Программа» — ускорять любую программу. «Игровой режим» — игры идут через выбранный канал («Авто» — через канал с меньшим пингом до выбранного региона); переключение посреди матча может выкинуть из игры. Окно можно закрыть — "
-                                "программа останется в трее.",
+        ctk.CTkLabel(foot2, text=tr("«Резерв» — канал подключается, только когда основные загружены больше чем на "
+                                    "80% или пропали (бережёт мобильный трафик). «макс. ▼/▲» — ограничение "
+                                    "загрузки и отдачи канала. «+ Программа» — ускорять любую программу. "
+                                    "«Игровой режим» — игры идут через выбранный канал («Авто» — через канал с "
+                                    "меньшим пингом до выбранного региона); переключение посреди матча может "
+                                    "выкинуть из игры. Окно можно закрыть — программа останется в трее."),
                      font=font(11), text_color=MUTED, wraplength=500, justify="left").pack(anchor="w", pady=(8, 0))
 
         self.update_custom()
@@ -1361,7 +1435,7 @@ class Window:
             self.custom_row.pack_forget()
             return
         self.custom_row.pack(fill="x", padx=4, before=self.cards_box)
-        ctk.CTkLabel(self.custom_row, text="Свои программы:", font=font(11), text_color=MUTED).pack(side="left")
+        ctk.CTkLabel(self.custom_row, text=tr("Свои программы:"), font=font(11), text_color=MUTED).pack(side="left")
         for p in list(self.eng.custom):
             def rm(proc=p):
                 self.eng.remove_custom(proc)
@@ -1373,46 +1447,62 @@ class Window:
     # --- игровой режим
     def update_game_values(self):
         names = [l.name for l in list(self.eng.links)]
-        self.game_sel.configure(values=["Выкл", "Авто"] + names)
+        self.game_sel.configure(values=[tr("Выкл"), tr("Авто")] + names)
         choice = self.eng.game_choice()
-        self.game_sel.set({"off": "Выкл", "auto": "Авто"}.get(choice, choice if choice in names else "Выкл"))
+        self.game_sel.set({"off": tr("Выкл"), "auto": tr("Авто")}.get(
+            choice, choice if choice in names else tr("Выкл")))
 
     def on_game(self, value):
-        self.eng.set_game_choice({"Выкл": "off", "Авто": "auto"}.get(value, value))
+        self.eng.set_game_choice({tr("Выкл"): "off", tr("Авто"): "auto"}.get(value, value))
 
     def on_region(self, value):
-        self.eng.set_game_region(value)
+        self.eng.set_game_region(self.region_keys.get(value, value))
 
     def update_game(self):
         eng = self.eng
         pings = []
         for l in list(eng.links):
             ms = eng.game_pings.get(l.index)
-            pings.append(f"{l.name} {ms:.0f} мс" if ms is not None else f"{l.name} —")
-        line = "Пинг: " + " · ".join(pings) if pings else ""
+            pings.append(f"{l.name} {ms:.0f} " + tr("мс") if ms is not None else f"{l.name} —")
+        line = tr("Пинг:") + " " + " · ".join(pings) if pings else ""
         cur = next((l for l in list(eng.links) if l.index == eng._game_current), None)
         if eng.game_choice() == "off":
-            state = "Выключен — Windows сама выбирает основной канал."
+            state = tr("Выключен — Windows сама выбирает основной канал.")
         elif not eng.running:
-            state = "Включится вместе с объединением."
+            state = tr("Включится вместе с объединением.")
         elif cur:
-            state = f"Игры и всё, что не распределяет Multilink, идут через «{cur.name}»."
+            state = tr("Игры и всё, что не распределяет Multilink, идут через «{name}».", name=cur.name)
         else:
-            state = "Нет подходящего канала — работает как обычно."
+            state = tr("Нет подходящего канала — работает как обычно.")
         self.game_info.configure(text=line + "\n" + state)
 
     def on_period(self, value):
-        self.eng.settings["graph_period"] = value
+        self.eng.settings["graph_period"] = self.period_keys.get(value, value)
         self.eng.save_settings()
         self.draw_graph()
 
     def on_unit(self, value):
         global UNIT
-        UNIT = "MB" if value == "МБ/с" else "Mbit"
+        UNIT = "MB" if value == tr("МБ/с") else "Mbit"
         self.eng.settings["unit"] = UNIT
         self.eng.save_settings()
         self.unit_lbl.configure(text=" " + unit())
         self.rebuild()
+
+    def on_language(self, value):
+        code = next((c for c, n in LANGUAGES.items() if n == value), "en")
+        if code == language():
+            return
+        set_language(code)
+        self.eng.settings["lang"] = code
+        self.eng.save_settings()
+        callback = getattr(self, "on_lang_changed", None)
+        for w in self.root.winfo_children():
+            w.destroy()
+        self.__init__(self.root, self.eng)          # тот же объект: ссылки из трея остаются рабочими
+        self.on_lang_changed = callback
+        if callback:
+            callback()
 
     def on_power(self):
         try:
@@ -1421,7 +1511,7 @@ class Window:
             else:
                 self.eng.stop()
         except Exception as e:
-            msg(f"Не удалось включить: {e}", icon=0x10)
+            msg(tr("Не удалось включить: {error}", error=e), icon=0x10)
         self.eng.settings["enabled"] = self.eng.running
         self.eng.save_settings()
         self.refresh_power()
@@ -1440,9 +1530,10 @@ class Window:
         total = sum(r[0] for r in rates.values())
         self.total.configure(text=f"{sp(total):.1f}")
         working = sum(1 for c in self.cards if getattr(c.link, "usable", c.link.enabled))
-        sub = f"каналов в работе: {working} из {len(self.cards)}" if eng.running else "объединение выключено"
+        sub = (tr("каналов в работе: {n} из {total}", n=working, total=len(self.cards)) if eng.running
+               else tr("объединение выключено"))
         if eng.running and eng.reserve_on:
-            sub += " · резерв подключён"
+            sub += " · " + tr("резерв подключён")
         self.sub.configure(text=sub)
         apps = eng.router.per_link_apps()
         for c in self.cards:
@@ -1450,7 +1541,7 @@ class Window:
             c.update(rx, tx, rx / total if total > 0 else 0, apps.get(c.link.index))
         if eng.update_info and not self.update_shown:
             self.update_shown = True
-            self.update_btn.configure(text=f"Доступна версия {eng.update_info['version']} — скачать")
+            self.update_btn.configure(text=tr("Доступна версия {version} — скачать", version=eng.update_info["version"]))
             self.update_btn.pack(fill="x", padx=4, pady=(8, 0), after=self.units.master.master)
         self.update_apps()
         self.update_game()
@@ -1479,7 +1570,7 @@ class Window:
             if name not in act:
                 self.app_chips.pop(name).destroy()
         for name, n in act.items():
-            text = f"⚡ {name} · {n}"
+            text = f"⚡ {tr(name)} · {n}"
             if name not in self.app_chips:
                 self.app_chips[name] = ctk.CTkLabel(self.apps, text=text, font=font(11, True), text_color=FG,
                                                     fg_color="#1d2a45", corner_radius=12, height=26, padx=10)
@@ -1489,7 +1580,7 @@ class Window:
         if act:
             self.apps_empty.pack_forget()
         else:
-            self.apps_empty.configure(text="Сейчас ничего не качается через маршруты" if self.eng.running else "")
+            self.apps_empty.configure(text=tr("Сейчас ничего не качается через маршруты") if self.eng.running else "")
             self.apps_empty.pack(side="left")
 
     def update_warn(self):
@@ -1500,11 +1591,11 @@ class Window:
             if not (l.enabled and l.dead and eng.running):
                 continue
             if eng.os_rate.get(l.index, (0, 0))[0] > ALIVE_TRAFFIC:
-                live.append(f"«{l.name}» перегружен: начатые загрузки идут, а новые подключения не проходят — "
-                            "новые соединения пока идут через другие каналы.")
+                live.append(tr("«{name}» перегружен: начатые загрузки идут, а новые подключения не проходят — "
+                                "новые соединения пока идут через другие каналы.", name=l.name))
             else:
-                live.append(f"«{l.name}»: сейчас нет интернета — канал временно не используется.")
-        warn = "\n".join("⚠  " + w for w in live + eng.warnings)
+                live.append(tr("«{name}»: сейчас нет интернета — канал временно не используется.", name=l.name))
+        warn = "\n".join("⚠  " + w for w in live + [tr(k, **kw) for k, kw in eng.warnings])
         if warn == self.shown_warn:
             return
         self.shown_warn = warn
@@ -1517,8 +1608,8 @@ class Window:
     def draw_graph(self):
         c, W, H = self.canvas, self.W, self.H
         c.delete("all")
-        seconds = PERIODS.get(self.period.get(), 60)
-        self.graph_title.configure(text=f"приём, {unit()}")
+        seconds = PERIODS.get(self.period_keys.get(self.period.get()), 60)
+        self.graph_title.configure(text=tr("приём, {unit}", unit=unit()))
         buckets = min(seconds, GRAPH_POINTS)
         per = seconds / buckets
 
@@ -1571,6 +1662,7 @@ def run_app(minimized):
     global UNIT
     settings = load_json(SETTINGS_FILE, {"enabled": True})
     UNIT = settings.get("unit", "MB")
+    set_language(settings.get("lang", "en"))
     eng = Engine(settings)
     root = ctk.CTk()
     if getattr(sys, "frozen", False):
@@ -1593,14 +1685,16 @@ def run_app(minimized):
         root.destroy()
 
     menu = pystray.Menu(
-        pystray.MenuItem("Открыть окно", ui(win.show), default=True),
-        pystray.MenuItem("Объединение подключений", ui(toggle), checked=lambda item: eng.running),
+        pystray.MenuItem(lambda item: tr("Открыть окно"), ui(win.show), default=True),
+        pystray.MenuItem(lambda item: tr("Объединение подключений"), ui(toggle),
+                         checked=lambda item: eng.running),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(f"{APP} {VERSION}", None, enabled=False),
-        pystray.MenuItem("Выход", ui(quit_app)),
+        pystray.MenuItem(lambda item: tr("Выход"), ui(quit_app)),
     )
     icon = pystray.Icon(APP, icons[False], APP, menu)
     icon.run_detached()
+    win.on_lang_changed = lambda: icon.update_menu()
 
     def notify(text):
         try:
@@ -1609,20 +1703,31 @@ def run_app(minimized):
             pass
     eng.notify = lambda text: calls.put(lambda: notify(text))
 
+    def session_end():
+        """Выход из Windows / выключение ПК: вернуть прокси сразу, пока система ещё ждёт программы."""
+        try:
+            if eng.state.get("saved_proxy") and not DEV:
+                ml.restore_system_proxy(eng.state["saved_proxy"])
+                eng.state["saved_proxy"] = None
+                save_json(STATE_FILE, eng.state)
+        except Exception:
+            pass
+    root.protocol("WM_SAVE_YOURSELF", session_end)   # Tk присылает это на WM_QUERYENDSESSION
+
     if settings.get("enabled", True):
         try:
             eng.start()
         except Exception as e:
-            msg(f"Не удалось включить: {e}", icon=0x10)
+            msg(tr("Не удалось включить: {error}", error=e), icon=0x10)
         win.refresh_power()
     eng.start_background()
 
     def links_changed(added, gone):
         win.rebuild()
         if added:
-            notify("Подключение добавлено: " + ", ".join(added))
+            notify(tr("Подключение добавлено:") + " " + ", ".join(added))
         elif gone:
-            notify("Подключение пропало: " + ", ".join(gone) + ". Работаю на оставшихся.")
+            notify(tr("Подключение пропало: {names}. Работаю на оставшихся.", names=", ".join(gone)))
 
     eng.on_links_changed = lambda added, gone: calls.put(lambda: links_changed(added, gone))
     eng.watch_links()
@@ -1653,10 +1758,10 @@ def run_app(minimized):
             win.tick()
         icon.icon = icons[eng.running]
         total = sum(eng.os_rate.get(l.index, (0, 0))[0] for l in eng.links)
-        parts = [f"{l.name}: {sp(eng.os_rate.get(l.index, (0, 0))[0]):.1f}" + ("" if l.enabled else " (выкл)")
+        parts = [f"{l.name}: {sp(eng.os_rate.get(l.index, (0, 0))[0]):.1f}" + ("" if l.enabled else " (" + tr("выкл") + ")")
                  for l in eng.links]
         icon.title = (f"{APP}: {sp(total):.1f} {unit()}\n" + "\n".join(parts))[:127] if eng.running \
-            else f"{APP}: выключено"
+            else f"{APP}: " + tr("выключено")
         win.refresh_power()
 
     loop()
@@ -1677,7 +1782,7 @@ UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Multilink"
 
 
 def uninstall():
-    if ctypes.windll.user32.MessageBoxW(0, "Удалить Multilink?", APP, 0x24) != 6:
+    if ctypes.windll.user32.MessageBoxW(0, tr("Удалить Multilink?"), APP, 0x24) != 6:
         return
     subprocess.run(["taskkill", "/F", "/IM", "Multilink.exe", "/FI", f"PID ne {os.getpid()}"],
                    capture_output=True, creationflags=NO_WINDOW)
@@ -1685,6 +1790,7 @@ def uninstall():
     eng.clear_qos()
     eng.shutdown()
     set_autostart(False)
+    set_proxy_guard(False)
     try:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
     except FileNotFoundError:
@@ -1698,7 +1804,7 @@ def uninstall():
     app_dir = os.path.dirname(sys.executable)
     subprocess.Popen(f'cmd /c timeout /t 2 /nobreak >nul & rmdir /s /q "{app_dir}" & rmdir /s /q "{DATA_DIR}"',
                      shell=True, creationflags=NO_WINDOW)
-    msg("Multilink удалён.")
+    msg(tr("Multilink удалён."))
 
 
 _mutex = None
@@ -1712,10 +1818,11 @@ def already_running():
 
 
 if __name__ == "__main__":
+    set_language(load_json(SETTINGS_FILE, {}).get("lang", "en"))
     if "--uninstall" in sys.argv:
         uninstall()
     elif not DEV and already_running():
-        msg("Multilink уже запущен — значок в трее (возможно, за стрелкой ^ у часов).")
+        msg(tr("Multilink уже запущен — значок в трее (возможно, за стрелкой ^ у часов)."))
     else:
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
